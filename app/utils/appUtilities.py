@@ -165,6 +165,7 @@ MGF_FIELDS = {
     'FEATURE_ID': 'STATIC',
     'MSLEVEL': 'STATIC',
     'RTINSECONDS': 'retention_time',
+    'ADDUCT': 'ion_type',
     'PEPMASS': 'precursor_mz',
     'CHARGE': 'STATIC',
     'FEATURE_MS1_HEIGHT': 'STATIC',
@@ -305,7 +306,7 @@ def add_cfData_app(dictionary, cf_data):
                     ])
                 dictionary[compound]['class'] = class_string
         else:
-            print(f'no InChIKey match for {compound}')
+            print(f'no InChIKey match for {data.get("library_id", compound)}')
     return dictionary
 
 def parse_matFile_app(
@@ -330,29 +331,24 @@ def parse_matFile_app(
         dictionary (dict): Dictionary w added compound information
     """
     
-    current_compound = None
+    library_id = None
     current_record = {}
     reading_peaks = False
     peak_data = [] # MS2 container
     n_peaks = 0 # n MS2 peaks
     mode_sign = 1 if mode == 'pos' else -1
-    
+
     with io.TextIOWrapper(file, encoding='utf-8') as f:
         for line in f:
             line = line.strip()
             if not line:
                 continue
-            
+
             if line.startswith('NAME:'):
-                base_name = line.split(': ', 1)[1].strip()
-                current_compound = base_name
-                feature_index = 1
-                
-                while current_compound in dictionary:
-                    feature_index += 1
-                    current_compound = f'{base_name} feature no. {feature_index}'
-                
-                current_record = {}
+                library_id = line.split(': ', 1)[1].strip()
+                # integer-indexed now --- (non-)unique names are a problem,
+                # so library_id is kept as an explicit field rather than the dict key
+                current_record = {'library_id': library_id}
                 continue
             
             for field, storage in MAT_FIELDS.items():
@@ -393,18 +389,19 @@ def parse_matFile_app(
     # EXTRA MODE VALIDATION!
     # Use get_charge on the ion type data, compare it to mode_sign
     # only if the mat file contains an ion type annotation though
+    compound_index = len(dictionary) + 1
     if current_record.get('ion_type', None):
         n = get_charge(current_record['ion_type'])
         mode_indicator = n / abs(n) # NEED to do this! Errors for +2 charges before.
-        mode_agreement = mode_indicator == mode_sign  
-        if current_compound and current_record and mode_agreement:
-            dictionary[current_compound] = current_record.copy()
+        mode_agreement = mode_indicator == mode_sign
+        if library_id and current_record and mode_agreement:
+            dictionary[compound_index] = current_record.copy()
     # if we don't have an ion type annotation, we have to leave it empty for now
     # autoassign it later...
     else:
         current_record['ion_type'] = None
-        dictionary[current_compound] = current_record.copy()
-    
+        dictionary[compound_index] = current_record.copy()
+
     return dictionary
 
 def gather_matData_app(mat_files_dict, mode, custom_mat_fields={}):
@@ -441,7 +438,13 @@ def add_manual_metadata_app(dictionary, metadata_file):
         for key, value in reader: # store variables + values
             manual_dictionary[key] = value
     for compound in dictionary: # add them to each entry
-        dictionary[compound].update(manual_dictionary)
+        # only fill in values that are currently None --- this preserves any data
+        # already present from .mat files (e.g. resolution, retention_time, or a
+        # custom-extracted field like collision_energy) while still applying the
+        # general metadata to fields that are empty
+        for k, v in manual_dictionary.items():
+            if dictionary[compound].get(k) is None:
+                dictionary[compound][k] = v
     return dictionary
 
 BR_ISOTOPE_DIFF = 1.99795 # need this for bromine stuff
@@ -659,7 +662,7 @@ def preCompile_app(
                 validate = True
             #print('past assigner')
             # generate record_title and save sheet
-            short_name = re.sub(r' feature no\. \d+$', '', compound)
+            short_name = data.get('library_id', compound)
             record_title = '; '.join(
                 [short_name, data['instrument_type'], data['ms_type'], 
                  data['collision_energy'], data['resolution'], data['ion_type']])
@@ -670,7 +673,7 @@ def preCompile_app(
             # also! annotate fragments.
             if annotate_fragments[0]: # if we should annotate, this is True
                 try:
-                    print(f'annotating {compound} MS2')
+                    print(f'annotating {short_name} MS2')
                     # 260215 --- changes, now recursive formula generation
                     # MAKE PPM TOL ADJUSTABLE
                     # 260524 --- ADJUSTABLE NOW! Via position 2 in the tuple. 
@@ -698,10 +701,10 @@ def preCompile_app(
                         data['frag_annot'] = fa_trimmed
                 except Exception as e:
                     data['frag_annot'] = None
-                    print(f'failed fragment annotation for {compound}: {e}')
+                    print(f'failed fragment annotation for {short_name}: {e}')
                 finally: # this is a thing?
                     if progress_callback:
-                        progress_callback(i+1, total, compound)
+                        progress_callback(i+1, total, short_name)
 
     # Validation — use annotation ppm_tol if annotation was run, else default
     # val_ppm_tol = annotate_fragments[2] if annotate_fragments[0] else 10
@@ -720,17 +723,24 @@ def filter_preComp_app(
     mode
 ):
     """
+    DEPRECATED 
+    Not used, commented out of app.py
+    Function not necessary/not suited to current indexing approach etc
+    
     Optional fn to filter the pre-assembly sheet.
-    
-    Compared to the CLI verison, only deals with experimental features with
-    identical names. Compounds that there is more than one experimental feature for
-    and that have the sane name (i.e. two .mat files both with the name Caffeine)
-    have previously had the latter feature given the name "Caffeine feature n."
-    In this step, these features are merged into one, and information about
-    the latter feature appended to the first as a comment.
-    
-    Deprecated...? Filtering behavior can be avoided by having unique
-    names for all feature data.
+
+    Compared to the CLI version, only deals with experimental features with
+    identical names (library_id). Compounds with more than one experimental
+    feature sharing the same library_id (i.e. two .mat files both named
+    Caffeine) are grouped together here; within a group, the first entry is
+    treated as primary. Any other entry in the group with the same ion type
+    is folded into the primary as a comment (presumed enantiomer MS1 peak)
+    rather than kept as its own record. Entries with 'Candidate' in the
+    library_id are dropped entirely.
+
+    Note: entries are no longer disambiguated via a name suffix (dict keys
+    are just integer indices now) --- grouping is done on the library_id
+    field instead.
 
     Parameters & args:
         dictionary (dict): Pre-assembly dictionary
@@ -739,27 +749,34 @@ def filter_preComp_app(
     Returns:
         filtered_dict (dict): Pre-assembly dictionary, filtered
     """
-    
+
     filtered_dict = {}
-            
-    # add info about (presumed) enantiomer peaks in comments of one of the entries
+
+    # group entries by library_id, preserving first-seen order
+    groups = {}
     for compound, data in dictionary.items():
-        if 'Candidate' not in compound:           
-            if 'feature' in compound:
-                # only convert 'feature' entries to comments in related 
-                # compounds if they are of the same adduct type
-                short_name = re.sub(r' feature no\. \d+$', '', compound)
-                same_adduct = True if dictionary[short_name]['ion_type'] == dictionary[compound]['ion_type'] else False
-                if short_name in dictionary.keys() and same_adduct:
-                    # no support for deciding which enantiomer is major - maybe implement later
-                    comment_line = f'Enantiomer MS1 peak at RT {dictionary[compound]["retention_time"]}'
-                    dictionary[short_name]['comment_2'] = comment_line
-                elif short_name in dictionary.keys() and not same_adduct:
-                    # unique adducts get their own entries
-                    filtered_dict[compound] = data
+        library_id = data.get('library_id', compound)
+        groups.setdefault(library_id, []).append(compound)
+
+    # add info about (presumed) enantiomer peaks in comments of one of the entries
+    for library_id, compounds in groups.items():
+        if 'Candidate' in str(library_id):
+            continue
+
+        primary = compounds[0]
+        filtered_dict[primary] = dictionary[primary]
+
+        for compound in compounds[1:]:
+            # only fold entries into a comment if they're of the same adduct type
+            same_adduct = dictionary[primary]['ion_type'] == dictionary[compound]['ion_type']
+            if same_adduct:
+                # no support for deciding which enantiomer is major - maybe implement later
+                comment_line = f'Enantiomer MS1 peak at RT {dictionary[compound]["retention_time"]}'
+                dictionary[primary]['comment_2'] = comment_line
             else:
-                filtered_dict[compound] = data      
-                
+                # unique adducts get their own entries
+                filtered_dict[compound] = dictionary[compound]
+
     return filtered_dict
 
 def compileLib_app(
@@ -789,7 +806,7 @@ def compileLib_app(
         acc_n = f'{acc_start + i:06d}'
         current_acc = f'{acc_full}{acc_n}'
         short_acc = f'{acc_short}{acc_n}'
-        current_file = f'{compound}_{short_acc}'
+        current_file = f'{data.get("library_id", compound)}_{short_acc}'
 
         data['accession'] = current_acc
         data['short_accession'] = short_acc
@@ -805,13 +822,18 @@ def compileLib_app(
             f'  {mz} {abs_int} {norm_int}\n' for mz, abs_int, norm_int in data['ms2_norm']
         )
         data['ms2_peaks'] = peak_line
-        
+
+        # reset per compound --- otherwise a compound lacking frag_annot
+        # would either crash (first compound in the loop) or silently
+        # inherit the previous compound's annotation lookup (any later one)
+        annot_lookup = {}
+
         if data.get('frag_annot', None):
             annot_line = 'm/z tentative_formula formula_count mass error(ppm)\n' + ''.join(
                 f'  {exp_mz} {t_f} {f_count} {exp_mz} {ppm}\n' for exp_mz, t_f, f_count, theo_mz, ppm in data['frag_annot'] if theo_mz is not None
             )
             data['ms2_annot'] = annot_line
-        
+
         # here we can create a reconciled peak list for display
         # this will of course be unique for the app
         # and the contents of this will not be given in the compSheet
@@ -892,7 +914,9 @@ def write_txtFile_app(compound, data, field_mapping, field_order=None):
     Returns the full MassBank-format .txt file for one compound as a string.
     """
     
-    data['library_id'] = compound # do we still need this? keep 4 now...
+    # library_id already lives on the record itself; only fall back to the
+    # positional key if it's somehow missing
+    data.setdefault('library_id', compound)
     output = io.StringIO()
     fields = field_order if field_order else field_mapping.keys()
     for field in fields:
@@ -900,8 +924,6 @@ def write_txtFile_app(compound, data, field_mapping, field_order=None):
         if not mb_field:
             continue
         value = data.get(field)
-        if field == 'library_id' and value:
-            value = re.sub(r' feature no\. \d+$', '', value)
         if value is None or str(value) == 'nan':
             # on per-compound basis --- 
             # skip all compSheet columns that don't have values
@@ -924,7 +946,8 @@ def write_mspFile_app(comp_dict, mode):
     
     msp_output = io.StringIO()
     for compound, fields in comp_dict.items():
-        msp_output.write(f'NAME: {compound}\n')
+        library_id = fields.get('library_id', compound)
+        msp_output.write(f'NAME: {library_id}\n')
         for excel_col, msp_field in MSP_FIELDS.items():
             value = fields.get(excel_col, '')
             if value != '':
@@ -956,6 +979,7 @@ MGF_FIELDS = {
     'FEATURE_ID': 'STATIC',
     'MSLEVEL': 'STATIC',
     'RTINSECONDS': 'retention_time',
+    'ADDUCT': 'ion_type',
     'PEPMASS': 'precursor_mz',
     'CHARGE': 'STATIC',
     'FEATURE_MS1_HEIGHT': 'STATIC',
@@ -977,7 +1001,7 @@ def write_mgf_app(comp_dict, mode):
                 if mgf_field in ('SPECTRUMID', 'FEATURE_ID'):
                     mgf_output.write(f'{mgf_field}={i}\n')
                 if mgf_field == 'NAME':
-                    mgf_output.write(f'{mgf_field}={compound}\n')
+                    mgf_output.write(f'{mgf_field}={compound_data.get("library_id", compound)}\n')
                 if mgf_field == 'MSLEVEL':
                     mgf_output.write(f'{mgf_field}=2\n')
                 if mgf_field == 'CHARGE':
@@ -1203,7 +1227,7 @@ def parse_mgf_app(mgf_input, custom_mgf_fields={}):
     # basic stuff, we read the mgf and turn it into a dictionary
     # then we flip the dictionary into a set of mat files
     feature_dict = {}
-    current_compound = None
+    compound_index = 1 # integer indexing now. (non-)unique names are a problem.
     feature_data = {}
     peak_data = []
     reading_peaks = False
@@ -1232,10 +1256,9 @@ def parse_mgf_app(mgf_input, custom_mgf_fields={}):
             if peak_data:
                 feature_data['Num peaks'] = len(peak_data)
                 feature_data['peak_data'] = peak_data
-            if current_compound is None:
-                current_compound = f'compound_{len(feature_dict)}'
-            feature_dict[current_compound] = feature_data
-            current_compound = None
+            feature_data.setdefault('library_id', f'compound_{compound_index}')
+            feature_dict[compound_index] = feature_data
+            compound_index += 1
             
         elif reading_peaks:
             parts = line.split()
@@ -1248,7 +1271,7 @@ def parse_mgf_app(mgf_input, custom_mgf_fields={}):
                 field = field.strip()
                 value = value.strip()
                 if field == 'NAME':
-                    current_compound = value
+                    feature_data['library_id'] = value
                 if field in MGF_MAT_FIELDS.keys():                            
                     feature_data[field] = value
                 if custom_mgf_fields:
@@ -1285,7 +1308,11 @@ def dict2mat_zip(feature_dict, custom_mgf_fields={}):
     basic_mgf_fields = MGF_MAT_FIELDS.copy()
         
     with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
-        for compound, data in feature_dict.items():
+        for compound_index, data in feature_dict.items():
+            # true compound name, stashed separately since the dict key
+            # is now just an integer index (names aren't unique)
+            library_id = data.get('library_id', f'compound_{compound_index}')
+
             # get mode here already to handle folder placement
             ion_mode = data.get('IONMODE', '').upper()
             if ion_mode == 'POSITIVE':
@@ -1294,13 +1321,14 @@ def dict2mat_zip(feature_dict, custom_mgf_fields={}):
                 mode_folder = 'neg'
             else:
                 mode_folder = 'NA'
-            
-            # folder stuff
-            zip_path = f"{date_folder}/{mode_folder}/{compound}.mat"
-            
+
+            # folder stuff --- index prefix keeps filenames unique even
+            # when several features share the same compound name
+            zip_path = f"{date_folder}/{mode_folder}/{compound_index}_{library_id}.mat"
+
             # .mat file content as a string
             lines = []
-            lines.append(f'NAME: {compound}')
+            lines.append(f'NAME: {library_id}')
             
             for mgf_key in basic_mgf_fields.keys():
                 if mgf_key in data:

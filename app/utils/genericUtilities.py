@@ -226,13 +226,19 @@ PCQ_INIT_COLUMNS = [
     'library_id', 'name_q', 'cas_q', 'smiles_q', 'cid_q' 
 ]
 
-def sheet_to_idx_dict(sheet):
+def sheet_to_idx_dict(sheet, init_columns=PCQ_INIT_COLUMNS):
     """
     Modified version of sheet-to-dict fn, needed for the initial Librarian module.
     Uses integer indexing rather than later column (e.g., library ID) indexing.
+    Also used by the compiler module, where compound names (library_id) aren't
+    guaranteed unique --- keying by row index avoids collisions on read-back.
 
     Parameters & args:
         sheet (string): Name/path for spreadsheet
+        init_columns (list or None): Columns to pre-seed with None before reading
+            the sheet (kept for pcq backward compatibility, where the fixed pcq
+            column set is expected even if some are missing from the file).
+            Pass None to skip this and just use the sheet's own columns.
     Returns:
         idx_dict (dict): An integer-indexed dictionary.
     """
@@ -261,8 +267,7 @@ def sheet_to_idx_dict(sheet):
     idx_dict = {} # convert to dictionary
     for idx, row in in_sheet.iterrows():
         key = idx
-        # no need to condition on pcq --- we only use this for pcq.
-        sub_dict = {pcq_col: None for pcq_col in PCQ_INIT_COLUMNS}
+        sub_dict = {col: None for col in init_columns} if init_columns else {}
         for col, val in row.items():
             # convert integer columns
             if col in INTEGER_COLUMNS:
@@ -284,33 +289,39 @@ def sheet_to_idx_dict(sheet):
 
 def idx_dict_to_sheet(
     dictionary, file_name=None, fmat='.csv', buffer=None,
-    return_pandas_df=False
+    return_pandas_df=False, save_path=None
 ):
     """
     Modified version of dict-to-sheet fn, needed for the initial Librarian module.
+    Also used by the compiler module for integer-indexed pre-assembly/assembly
+    dictionaries, where library_id (compound name) isn't guaranteed unique.
 
     Parameters & args:
         dictionary (string): An integer-indexed dictionary.
+        save_path (string): Full output file path including extension. Takes
+            precedence over file_name/fmat when provided (mirrors dict_to_sheet's
+            CLI-style usage, as opposed to the file_name + fixed 'output/' dir
+            convention used by the pcq web-app flow).
     Returns:
         Nothing (in-memory object buffer in web-app)
     """
-    
+
     if not dictionary:
         print('input dictionary is empty')
         return None
-    
+
     out_sheet = pd.DataFrame.from_dict(dictionary, orient='index')
-    
+
     # only thing we need is to move name up front
     cols = list(out_sheet.columns)
     if 'library_id' in cols:
         cols.remove('library_id')
         cols = ['library_id'] + cols
         out_sheet = out_sheet[cols]
-        
+
     if return_pandas_df:
         return out_sheet
-    
+
     # dealing with files through streamlit
     if buffer is not None:
         if fmat == '.csv':
@@ -322,21 +333,39 @@ def idx_dict_to_sheet(
             return None
         buffer.seek(0)
         return buffer
-    else:
-        os.makedirs('output', exist_ok=True)
-        save_path = os.path.join('output', file_name + fmat)
 
+    # CLI-style usage: full path (incl. extension) supplied directly
+    if save_path is not None:
+        p = Path(save_path)
+        out_fmat = p.suffix.lower()
         try:
-            if fmat == '.csv':
-                out_sheet.to_csv(save_path, index=False, quoting=csv.QUOTE_ALL)
-            elif fmat in ['.xlsx', '.xls']:
-                out_sheet.to_excel(save_path, index=False)
+            if out_fmat == '.csv':
+                out_sheet.to_csv(p, index=False, quoting=csv.QUOTE_ALL)
+            elif out_fmat in ('.xlsx', '.xls'):
+                out_sheet.to_excel(p, index=False)
             else:
-                print("unsupported format, use .csv or .xlsx")
+                print('unsupported format, use .csv or .xlsx')
                 return None
             print(f"{save_path} saved.")
         except Exception as e:
             print(f"failed to save file: {e}")
+        return None
+
+    # pcq web-app style usage: bare file_name, fixed 'output/' directory
+    os.makedirs('output', exist_ok=True)
+    save_path = os.path.join('output', file_name + fmat)
+
+    try:
+        if fmat == '.csv':
+            out_sheet.to_csv(save_path, index=False, quoting=csv.QUOTE_ALL)
+        elif fmat in ['.xlsx', '.xls']:
+            out_sheet.to_excel(save_path, index=False)
+        else:
+            print("unsupported format, use .csv or .xlsx")
+            return None
+        print(f"{save_path} saved.")
+    except Exception as e:
+        print(f"failed to save file: {e}")
     # end
 
 # For testing.

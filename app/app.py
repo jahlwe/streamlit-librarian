@@ -764,7 +764,7 @@ def render_lib_precomp():
                         custom_mat_fields = {}
                     mat_data = au.gather_matData_app(mat_files_dict, mode, custom_mat_fields)
                     st.session_state['mat_data'] = mat_data
-                    print(mat_data)
+                    #print(mat_data)
                 else:
                     st.session_state['mat_data'] = None
             else:
@@ -862,7 +862,10 @@ def render_lib_precomp():
                         progress_callback=progress_callback
                     )
                     output_buffer = io.StringIO()
-                    gu.dict_to_sheet(precomp_dict, save_path=None, fmat='.csv', buffer=output_buffer)
+                    # integer-indexed --- library_id (compound name) isn't
+                    # guaranteed unique, so dict_to_sheet (name-keyed) would
+                    # silently collapse duplicate entries here
+                    gu.idx_dict_to_sheet(precomp_dict, fmat='.csv', buffer=output_buffer)
                     output_buffer.seek(0)
                     st.session_state['output'] = output_buffer
                     st.session_state['precomp_ready'] = True
@@ -1056,12 +1059,15 @@ def render_lib_compile():
         
         # --- INPUT ---
         precomp_sheet = st.file_uploader('pre-assembly sheet', type=['csv', 'xlsx'])
-        preferred_key = 'library_id'
         if precomp_sheet is not None:
             try:
-                precomp_data = gu.sheet_to_dict(precomp_sheet, preferred_key)
-                # filter here, by default --- for now.
-                precomp_data = au.filter_preComp_app(precomp_data, mode) 
+                # integer-indexed --- library_id (compound name) isn't
+                # guaranteed unique, so sheet_to_dict (name-keyed) would
+                # silently collapse duplicate entries here
+                precomp_data = gu.sheet_to_idx_dict(precomp_sheet, init_columns=None)
+                # filter here, by default
+                # 260801 --- not anymore! skip this, following indexing changes
+                #precomp_data = au.filter_preComp_app(precomp_data, mode)
                 st.session_state['precomp_data'] = precomp_data
             except Exception as e:
                 st.error(f'Error reading file: {str(e)}')
@@ -1132,20 +1138,13 @@ def render_lib_compile():
             )
             
             # --- PLOTTING ---
-            compound_options = []
-            compound_keys = []
-            for compound, data in st.session_state['comp_data'].items():
-                display_name = f"{data.get('accession', 'NOACC')} - {compound}"
-                compound_options.append(display_name)
-                compound_keys.append(compound)
-        
-            # Let the user select a compound
-            selected_idx = st.selectbox(
+            # select directly on comp_data keys now
+            # selectbox will carry the real key instead of a positional index
+            selected_compound = st.selectbox(
                 'View MS2',
-                options=range(len(compound_options)),
-                format_func=lambda i: compound_options[i]
+                options=list(comp_data.keys()),
+                format_func=lambda compound: f"{comp_data[compound].get('accession', 'NOACC')} - {comp_data[compound].get('library_id')}"
             )
-            selected_compound = compound_keys[selected_idx]
             selected_data = comp_data[selected_compound]
             # PLOT.
             col1, col2 = st.columns([0.75, 0.25], vertical_alignment='center')
@@ -1154,7 +1153,7 @@ def render_lib_compile():
                     selected_data,
                     selected_data['ms2_display'],
                     selected_data['precursor_mz'],
-                    title=f'{selected_compound} {selected_data["ion_type"]}')
+                    title=f'{selected_data["library_id"]} {selected_data["ion_type"]}')
                 st.plotly_chart(fig, use_container_width=True)
             with col2:
                 mol = Chem.MolFromSmiles(selected_data['smiles'])

@@ -159,29 +159,24 @@ def parse_matFile(
         dictionary (dict): Dictionary w added compound information
     """
     
-    current_compound = None
+    library_id = None
     current_record = {}
     reading_peaks = False
     peak_data = [] # MS2 container
     n_peaks = 0 # n MS2 peaks
     mode_sign = 1 if mode == 'pos' else -1
-    
+
     with open(file_path, 'r') as f:
         for line in f:
             line = line.strip()
             if not line:
                 continue
-            
+
             if line.startswith('NAME:'):
-                base_name = line.split(': ', 1)[1].strip()
-                current_compound = base_name
-                feature_index = 1
-                
-                while current_compound in dictionary:
-                    feature_index += 1
-                    current_compound = f'{base_name} feature no. {feature_index}'
-                
-                current_record = {'keyColumn': 'library_id'}
+                library_id = line.split(': ', 1)[1].strip()
+                # integer-indexed now --- (non-)unique names are a problem,
+                # so library_id is kept as an explicit field rather than the dict key
+                current_record = {'keyColumn': 'library_id', 'library_id': library_id}
                 continue
             
             for field, storage in MAT_FIELDS.items():
@@ -215,10 +210,11 @@ def parse_matFile(
     current_charge = 1 if get_charge(current_record['ion_type']) > 0 else -1
     mode_agreement = current_charge == mode_sign
     if not mode_agreement:
-        print(f'mode agreement check failed for {current_compound}')
-    if current_compound and current_record and mode_agreement:
-        dictionary[current_compound] = current_record.copy()
-        
+        print(f'mode agreement check failed for {library_id}')
+    if library_id and current_record and mode_agreement:
+        compound_index = len(dictionary) + 1
+        dictionary[compound_index] = current_record.copy()
+
     return dictionary
 
 # We have to do one mode at a time. Basically. Dictionary key issues.
@@ -256,12 +252,13 @@ def create_compilation_dictionary(mat_dictionary, storage_fields):
     """       
     
     # create dictionary with all storage fields and transfer mat data
+    # (library_id is already a field in mat_dictionary entries, transferred
+    # below like any other storage field --- no need to derive it from the key)
     dictionary = {key: {col: None for col in storage_fields} for key in mat_dictionary.keys()}
     for compound in dictionary:
         for col in dictionary[compound]:
             if compound in mat_dictionary and col in mat_dictionary[compound]:
                 dictionary[compound][col] = mat_dictionary[compound][col]
-        dictionary[compound]['library_id'] = compound
     return dictionary
 
 #dictionary = create_compilation_dictionary(dictionary)
@@ -284,11 +281,11 @@ def add_chemical_metadata(dictionary, ref_dictionary):
     
     for compound in dictionary.keys():
         # maybe need to add flexibility later for different name columns
-        lookup_name = re.sub(r' feature no\. \d+$', '', compound)
+        lookup_name = dictionary[compound].get('library_id')
         if lookup_name in ref_dictionary.keys():
             ref_data = ref_dictionary.get(lookup_name)
         else:
-            print(f'no PubChem data found for {compound}')
+            print(f'no PubChem data found for {lookup_name}')
             continue
         if ref_data:
             for storage in STORAGE_FIELDS:
@@ -359,9 +356,13 @@ def generate_rtiSheet(dictionary, mode, save_path='output/RTI/'):
     mode_path = os.path.join(save_path, mode)
     os.makedirs(mode_path, exist_ok=True)
 
-    # Filter out 'candidate' features
-    compounds = [k for k in dictionary if 'candidate' not in k.lower()]
-    
+    # Filter out 'candidate' features (checked against the stored library_id,
+    # not the dict key --- keys are just integer indices now)
+    compounds = [
+        k for k, v in dictionary.items()
+        if 'candidate' not in str(v.get('library_id', '')).lower()
+    ]
+
     batch_size = 50
     n_sheets = 1
 
@@ -370,12 +371,13 @@ def generate_rtiSheet(dictionary, mode, save_path='output/RTI/'):
         rows = []
         for i, compound in enumerate(batch, start=batch_start + 1):
             entry = dictionary[compound]
+            library_id = entry.get('library_id', compound)
             smiles = entry.get('smiles', '')
             if smiles == '':
-                print(f"no SMILES found for {compound}, sheet {n_sheets}, please add manually")
+                print(f"no SMILES found for {library_id}, sheet {n_sheets}, please add manually")
             row = {
                 'MolID': i,
-                'Compound Name': compound,
+                'Compound Name': library_id,
                 'CAS_RN': entry.get('cas', ''),
                 'SMILES': smiles,
                 'tR(min)': entry.get('retention_time', '')
@@ -422,7 +424,7 @@ def add_RTIData(dictionary, rti_dictionary):
     """
     
     for compound in dictionary.keys():
-        lookup_name = re.sub(r' feature no\. \d+$', '', compound)
+        lookup_name = dictionary[compound].get('library_id')
         if lookup_name in rti_dictionary.keys():
             dictionary[compound]['rti'] = rti_dictionary[lookup_name]['Exp. RTI']
         elif lookup_name not in rti_dictionary.keys():
@@ -518,7 +520,7 @@ def manual_classyfire(dictionary, ref_sheet_path):
                     ])
                 dictionary[compound]['class'] = class_string
         else:
-            print(f'no InChIKey match for {compound}')
+            print(f'no InChIKey match for {data.get("library_id", compound)}')
             
     return dictionary
 
@@ -730,8 +732,10 @@ def write_txtFile(compound, data, save_path, field_order=None):
     Helper for create_txtFiles.
     Writes a single MassBank-format .txt file to disk.
     """
-    
-    data['library_id'] = compound # need to make this explicit
+
+    # library_id is now in the record itself (set in parse_matFile and
+    # carried through) --- fall back to positional key only if missing
+    data.setdefault('library_id', compound)
     with open(save_path, 'w', encoding='utf-8') as f:
         fields = field_order if field_order else FIELD_CONVERSION.keys()
         for field in fields:
@@ -739,8 +743,6 @@ def write_txtFile(compound, data, save_path, field_order=None):
             if not mb_field:
                 continue
             value = data.get(field)
-            if field == 'library_id' and value:
-                value = re.sub(r' feature no\. \d+$', '', value)
             if field == 'ion_mode' and value: # mode should be CAPITALIZED. for MassBank.
                 f.write(f'{mb_field} {value.upper()}\n')
                 continue
@@ -787,13 +789,15 @@ def create_txtFiles(
     if mode not in ['pos', 'neg']:
         raise ValueError('Invalid mode provided.')
     
-    dictionary = filter_preComp(precomp_sheet_path, mode) if do_filter else gu.sheet_to_dict(precomp_sheet_path) 
-    
+    # integer-indexed read-back --- library_id (compound name) isn't guaranteed
+    # unique, so keying by name here would silently collapse duplicate entries
+    dictionary = filter_preComp(precomp_sheet_path, mode) if do_filter else gu.sheet_to_idx_dict(precomp_sheet_path, init_columns=None)
+
     for i, (compound, data) in enumerate(dictionary.items()):
         acc_n = f'{accession_start + i:06d}'
         current_accession = f'MSNBNK-{accession_long}-{accession_short}{acc_n}'
         short_accession = f'{accession_short}{acc_n}'
-        current_file = f'{compound}_{short_accession}'
+        current_file = f'{data.get("library_id", compound)}_{short_accession}'
         save_path = os.path.join(output_dir, mode, f'{current_accession}.txt')
         os.makedirs(os.path.dirname(save_path), exist_ok=True)
 
@@ -834,10 +838,12 @@ def create_txtFiles(
 #create_txtFiles(272, 'pos')
 #create_txtFiles(1232, 'neg')
 
+# first three pairs looked a little strange, fixed it 260731
+# run the cli assembly later and see if the msp looks OK
 MSP_FIELDS = {
-    'MS$FOCUSED_ION: PRECURSOR_M/Z': 'NAME:',
-    'MS$FOCUSED_ION: ION_TYPE': 'PRECURSORMZ:',
-    'CH$FORMULA:': 'PRECURSORTYPE:',
+    'MS$FOCUSED_ION: PRECURSOR_M/Z': 'PRECURSORMZ:',
+    'MS$FOCUSED_ION: ION_TYPE': 'PRECURSORTYPE:',
+    'CH$FORMULA:': 'FORMULA:',
     'CH$COMPOUND_CLASS:': 'Ontology:',
     'CH$LINK: INCHIKEY': 'INCHIKEY:',
     'CH$SMILES:': 'SMILES:',
@@ -873,11 +879,14 @@ def compSheet_to_msp(output_dir, mode):
     # postComp sheet name is fixed — derived from the same output_dir used by create_txtFiles
     postcomp_sheet_path = os.path.join(output_dir, f'postComp_{mode}.csv')
     
-    dictionary = gu.sheet_to_dict(postcomp_sheet_path, 'CH$NAME:')
+    # integer-indexed read-back --- CH$NAME: (library_id) isn't guaranteed
+    # unique, so keying by name here would silently collapse duplicate entries
+    dictionary = gu.sheet_to_idx_dict(postcomp_sheet_path, init_columns=None)
     msp_path = os.path.join(output_dir, f'{str(date.today())}_{mode}.msp')
     with open(msp_path, 'w') as msp:
         for compound, fields in dictionary.items():
-            msp.write(f'NAME: {compound}\n')
+            library_id = fields.get('CH$NAME:', compound)
+            msp.write(f'NAME: {library_id}\n')
             for excel_col, msp_field in MSP_FIELDS.items():
                 value = fields.get(excel_col, '')
                 if value != '':
@@ -908,14 +917,16 @@ def compSheet_to_mgf(output_dir, mode):
         Nothing
     """
     postcomp_sheet_path = os.path.join(output_dir, f'postComp_{mode}.csv')
-    dictionary = gu.sheet_to_dict(postcomp_sheet_path, 'CH$NAME:')
+    # integer-indexed read-back --- see compSheet_to_msp for why
+    dictionary = gu.sheet_to_idx_dict(postcomp_sheet_path, init_columns=None)
     mgf_path = os.path.join(output_dir, f'{str(date.today())}_{mode}.mgf')
 
     with open(mgf_path, 'w') as mgf:
         for i, (compound, fields) in enumerate(dictionary.items(), start=1):
+            library_id = fields.get('CH$NAME:', compound)
             mgf.write('BEGIN IONS\n')
             mgf.write(f'SPECTRUMID={i}\n')
-            mgf.write(f'NAME={compound}\n')
+            mgf.write(f'NAME={library_id}\n')
             mgf.write(f'FEATURE_ID={i}\n')
             mgf.write(f'MSLEVEL=2\n')
             # dynamic fields in order matching app version
@@ -1248,7 +1259,7 @@ def preCompile_CLI(
             validate = True
 
         # record title
-        short_name = re.sub(r' feature no\. \d+$', '', compound)
+        short_name = data.get('library_id', compound)
         record_title = '; '.join([
             short_name,
             str(data.get('instrument_type', '')),
@@ -1266,14 +1277,14 @@ def preCompile_CLI(
         # fragment annotation
         if annotate_fragments:
             try:
-                print(f'annotating {compound} MS2')
+                print(f'annotating {short_name} MS2')
                 candidates = fa.generate_subformulas(data, ppm_tol=ppm_tol)
                 candidates = fa.match_iso_patterns(data, candidates)
                 result = fa.finalize_annotation(data, candidates, ppm_tol=ppm_tol)
                 data['frag_annot'] = fa.format_annotation(data, result)
             except Exception as e:
                 data['frag_annot'] = None
-                print(f'failed fragment annotation for {compound}: {e}')
+                print(f'failed fragment annotation for {short_name}: {e}')
 
         if (i + 1) % 10 == 0 or (i + 1) == total:
             print(f'processed {i + 1} of {total} compounds')
@@ -1281,6 +1292,6 @@ def preCompile_CLI(
     print('running validation checks')
     dictionary = validate_preComp(dictionary, ppm_tol=ppm_tol_validation, isolation_window=isolation_window)
 
-    gu.dict_to_sheet(dictionary, output_path)
+    gu.idx_dict_to_sheet(dictionary, save_path=output_path)
     print(f'pre-assembly sheet saved to {output_path}')
     return None
