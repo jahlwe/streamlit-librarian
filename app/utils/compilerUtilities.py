@@ -21,6 +21,12 @@ from utils.splash import Splash
 from datetime import date
 import re
 import time
+import logging
+
+# shared with compilerUtilities.py --- the web-app attaches a handler to this
+# logger during pre-assembly to collect user-relevant events (e.g. missing
+# metadata, adduct mismatches) which is displayed in the UI as an event log
+logger = logging.getLogger('librarian.precomp')
 
 MAT_FIELDS = {
     # mat category: dictionary storage name
@@ -196,7 +202,14 @@ def parse_matFile(
                     current_record['num_peak'] = n_peaks
                 elif len(peak_data) < current_record.get('num_peak', 0):
                     mz, intensity = map(float, line.split())
-                    peak_data.append((round(mz, 5), int(intensity)))
+                    # keep intensity as float --- truncating to int here loses
+                    # any peak with a raw intensity below 1.0, which is fine for
+                    # typical large-magnitude raw ion counts but silently zeroes
+                    # out real, low-abundance peaks when the source data is
+                    # already on a normalized scale (e.g. 0-100 from MZmine).
+                    # normalize_peaks() does the one proportional int cast that
+                    # actually matters, at the very end.
+                    peak_data.append((round(mz, 5), intensity))
                     
                 if len(peak_data) == current_record.get('num_peak', 0):
                     reading_peaks = False
@@ -285,7 +298,7 @@ def add_chemical_metadata(dictionary, ref_dictionary):
         if lookup_name in ref_dictionary.keys():
             ref_data = ref_dictionary.get(lookup_name)
         else:
-            print(f'no PubChem data found for {lookup_name}')
+            logger.warning(f'no PubChem data found for {lookup_name}')
             continue
         if ref_data:
             for storage in STORAGE_FIELDS:
@@ -428,7 +441,7 @@ def add_RTIData(dictionary, rti_dictionary):
         if lookup_name in rti_dictionary.keys():
             dictionary[compound]['rti'] = rti_dictionary[lookup_name]['Exp. RTI']
         elif lookup_name not in rti_dictionary.keys():
-            print(f'no RTI data found for compound {lookup_name}')
+            logger.warning(f'no RTI data found for compound {lookup_name}')
     
     return dictionary
 

@@ -30,6 +30,12 @@ import zipfile
 import streamlit as st
 import plotly.graph_objects as go
 import math
+import logging
+
+# shared with compilerUtilities.py --- the web-app attaches a handler to this
+# logger during pre-assembly to collect user-relevant events (e.g. missing
+# metadata, adduct mismatches) which is displayed in the UI as an event log
+logger = logging.getLogger('librarian.precomp')
 
 # --- PCQ SHEET TEMPLATE ---
 def generate_pcq_template():
@@ -221,7 +227,19 @@ def get_charge(adduct):
         sign = 1 if pattern.group(2) == '+' else -1
         number = int(pattern.group(1)) if pattern.group(1) else 1
         return sign * number
-    return 0 # if no charge 
+    return 0 # if no charge
+
+def describe_read_error(e):
+    """
+    Helper that provides file-reading errors for users with an actionable 
+    message for encoding issues --- the most common file upload error
+    """
+    if isinstance(e, UnicodeDecodeError):
+        return (
+            f"not valid UTF-8 text ({e}) --- the uploaded file was likely saved "
+            "with a different encoding, please save it as UTF-8 and reupload"
+        )
+    return str(e)
 
 def read_archive(mat_archive, archive_type):
     """
@@ -277,8 +295,11 @@ def gather_RTIData_app(rti_files_dict):
     for i, (name, file) in enumerate(rti_files_dict.items()):
         if not hasattr(file, 'name'):
             file.name = name # need to do this for s2d to get it?
-        current_dict = gu.sheet_to_dict(file, 'Compound Name')
-        rti_dictionary.update(current_dict)
+        try:
+            current_dict = gu.sheet_to_dict(file, 'Compound Name')
+            rti_dictionary.update(current_dict)
+        except Exception as e:
+            st.warning(f"Skipping '{name}': {describe_read_error(e)}")
     return rti_dictionary
 
 def add_cfData_app(dictionary, cf_data):
@@ -306,7 +327,7 @@ def add_cfData_app(dictionary, cf_data):
                     ])
                 dictionary[compound]['class'] = class_string
         else:
-            print(f'no InChIKey match for {data.get("library_id", compound)}')
+            logger.warning(f'no InChIKey match for {data.get("library_id", compound)}')
     return dictionary
 
 def parse_matFile_app(
@@ -376,7 +397,14 @@ def parse_matFile_app(
                     current_record['num_peak'] = n_peaks
                 elif len(peak_data) < current_record.get('num_peak', 0):
                     mz, intensity = map(float, line.split())
-                    peak_data.append((round(mz, 5), int(intensity)))
+                    # keep intensity as float --- truncating to int here loses
+                    # any peak with a raw intensity below 1.0, which is fine for
+                    # typical large-magnitude raw ion counts but silently zeroes
+                    # out real, low-abundance peaks when the source data is
+                    # already on a normalized scale (e.g. 0-100 from MZmine).
+                    # normalize_peaks() does the one proportional int cast that
+                    # actually matters, at the very end.
+                    peak_data.append((round(mz, 5), intensity))
                     
                 if len(peak_data) == current_record.get('num_peak', 0):
                     reading_peaks = False
@@ -414,7 +442,10 @@ def gather_matData_app(mat_files_dict, mode, custom_mat_fields={}):
     for name, file_obj in mat_files_dict.items():
         if f'{mode}/' in name:
             # folder names are retained, so use it for mode filtering
-            mat_dictionary = parse_matFile_app(file_obj, mat_dictionary, mode, custom_mat_fields)
+            try:
+                mat_dictionary = parse_matFile_app(file_obj, mat_dictionary, mode, custom_mat_fields)
+            except Exception as e:
+                st.warning(f"Skipping '{name}': {describe_read_error(e)}")
     return mat_dictionary
 
 def add_manual_metadata_app(dictionary, metadata_file):
@@ -592,9 +623,9 @@ def adduct_checker(compound, data):
         if other_adduct == adduct:
             continue
         if matches(other_adduct):
-            print(f'more suitable ion type {other_adduct} for {compound} --- discarding {adduct}')
+            logger.warning(f'more suitable ion type {other_adduct} for {compound} --- discarding {adduct}')
             return other_adduct, True
-    print(f'unsuitable adduct for {compound} but no alternative found --- validate manually')
+    logger.warning(f'unsuitable adduct for {compound} but no alternative found --- validate manually')
     return adduct, False
 
 # combined assembling preComp dict with the preparation steps.
@@ -642,34 +673,41 @@ def preCompile_app(
             dictionary = add_cfData_app(dictionary, cf_data)
             
     validate = True # for ion type stuff below...
-    
-    len_before_drop = len(dictionary)
+
     # need to do this to skip compounds without pcq data
     # use a few of the common metadata types to check that sufficient data is present
-    dictionary = {c: d for c, d in dictionary.items() if d.get('monoisotopicMass') and d.get('molecularFormula') and d.get('smiles')}
-    len_after_drop = len(dictionary)
-    print(f'dropped {len_before_drop-len_after_drop} compounds lacking chemical metadata')
+    before_drop = dictionary
+    dictionary = {c: d for c, d in before_drop.items() if d.get('monoisotopicMass') and d.get('molecularFormula') and d.get('smiles')}
+    dropped = [d.get('library_id', c) for c, d in before_drop.items() if c not in dictionary]
+    if dropped:
+        logger.warning(
+            f"dropped {len(dropped)} compound(s) lacking chemical metadata "
+            f"(monoisotopicMass/molecularFormula/smiles): {', '.join(str(x) for x in dropped)}"
+        )
     
     if dictionary:
         total = len(dictionary)
         for i, (compound, data) in enumerate(dictionary.items()):
+            # resolve display name first --- used for logging/titles below,
+            # and passed to adduct_assigner/adduct_checker instead of the
+            # raw integer key so their messages are actually readable
+            short_name = data.get('library_id', compound)
             # first! calculate ion types for those that lack it
             if not data.get('ion_type'):
-                data['ion_type'] = adduct_assigner(compound, data)
+                data['ion_type'] = adduct_assigner(short_name, data)
                 data['adduct_validated'] = 'assigned'
                 validate = False
             else:
                 validate = True
             #print('past assigner')
             # generate record_title and save sheet
-            short_name = data.get('library_id', compound)
             record_title = '; '.join(
-                [short_name, data['instrument_type'], data['ms_type'], 
+                [short_name, data['instrument_type'], data['ms_type'],
                  data['collision_energy'], data['resolution'], data['ion_type']])
             data['title'] = record_title
             # also! run the adduct checker. IF there is prior ion type data.
             if validate:
-                data['ion_type'], data['adduct_validated'] = adduct_checker(compound, data)
+                data['ion_type'], data['adduct_validated'] = adduct_checker(short_name, data)
             # also! annotate fragments.
             if annotate_fragments[0]: # if we should annotate, this is True
                 try:
@@ -701,7 +739,7 @@ def preCompile_app(
                         data['frag_annot'] = fa_trimmed
                 except Exception as e:
                     data['frag_annot'] = None
-                    print(f'failed fragment annotation for {short_name}: {e}')
+                    logger.warning(f'failed fragment annotation for {short_name}: {e}')
                 finally: # this is a thing?
                     if progress_callback:
                         progress_callback(i+1, total, short_name)

@@ -21,12 +21,45 @@ import zipfile
 import filetype
 import csv
 import copy
+import logging
 import plotly.graph_objects as go
 from rdkit import Chem
 from rdkit.Chem import Draw
 from PIL import Image
 # from utils.pubchemUtilities import CTX_CHEM_PROPERTIES
 from utils.pubchemUtilities import CTX_PROPNAMES_MAP
+
+# only implementing this for preassembly so far, most relevant
+class ListLogHandler(logging.Handler):
+    """
+    Collects log records into a list (e.g. st.session_state) instead of
+    printing them so user-relevant events (missing metadata,
+    adduct mismatches, etc.) can be rendered as an event log in the UI.
+    """
+    def __init__(self, target_list):
+        super().__init__()
+        self.target_list = target_list
+
+    def emit(self, record):
+        self.target_list.append({'level': record.levelname, 'message': self.format(record)})
+
+
+def render_event_log(log_entries, label='Event log'):
+    """
+    Renders a captured list of log entries (see ListLogHandler) as an
+    expandable severity-colored list.
+    """
+    if not log_entries:
+        return
+    with st.expander(f'{label} ({len(log_entries)})'):
+        for entry in log_entries:
+            if entry['level'] in ('ERROR', 'CRITICAL'):
+                st.error(entry['message'])
+            elif entry['level'] == 'WARNING':
+                st.warning(entry['message'])
+            else:
+                st.info(entry['message'])
+
 
 # streamlit
 def app():
@@ -721,7 +754,7 @@ def render_lib_precomp():
                     pcq_data = gu.sheet_to_dict(pcq_sheet, preferred_key)
                     st.session_state['pcq_data'] = pcq_data
                 except Exception as e:
-                    st.error(f'Error reading file: {str(e)}')
+                    st.error(f'Error reading pcq sheet: {au.describe_read_error(e)}')
                     st.session_state['pcq_data'] = None
             else:
                 st.session_state['pcq_data'] = None
@@ -746,26 +779,32 @@ def render_lib_precomp():
         with req_col3:
             mat_archive = st.file_uploader('.mat files (in .zip)', type=['zip'])
             if mat_archive is not None:
-                archive_type = filetype.guess(mat_archive.getvalue()).extension
-                mat_files_dict = au.read_archive(mat_archive, archive_type)
-                mat_files_dict = {k: v for k, v in mat_files_dict.items() if (k.endswith('.mat') and f'{mode}/' in k)}
-                st.info(f'{len(mat_files_dict)} .mat ({mode}) files recognized')
-                if len(mat_files_dict) > 0:
-                # process with app-specific gather_matData
-                    # get the custom fields if there are any
-                    mat_fields = st.session_state['mat_fields'].dropna(subset=['extract_tag', 'storage_tag'])
-                    mat_fields = mat_fields[
-                        (mat_fields['extract_tag'].str.strip() != '') & 
-                        (mat_fields['storage_tag'].str.strip() != '')]
-                    if not mat_fields.empty: 
-                        custom_mat_fields = dict(zip(mat_fields['extract_tag'], mat_fields['storage_tag']))
-                        print(custom_mat_fields)
+                try:
+                    archive_type = filetype.guess(mat_archive.getvalue()).extension
+                    mat_files_dict = au.read_archive(mat_archive, archive_type)
+                    mat_files_dict = {k: v for k, v in mat_files_dict.items() if (k.endswith('.mat') and f'{mode}/' in k)}
+                    st.info(f'{len(mat_files_dict)} .mat ({mode}) files recognized')
+                    if len(mat_files_dict) > 0:
+                    # process with app-specific gather_matData
+                        # get the custom fields if there are any
+                        mat_fields = st.session_state['mat_fields'].dropna(subset=['extract_tag', 'storage_tag'])
+                        mat_fields = mat_fields[
+                            (mat_fields['extract_tag'].str.strip() != '') &
+                            (mat_fields['storage_tag'].str.strip() != '')]
+                        if not mat_fields.empty:
+                            custom_mat_fields = dict(zip(mat_fields['extract_tag'], mat_fields['storage_tag']))
+                            print(custom_mat_fields)
+                        else:
+                            custom_mat_fields = {}
+                        # gather_matData_app already skips individual unreadable .mat
+                        # files with a warning rather than aborting the whole batch
+                        mat_data = au.gather_matData_app(mat_files_dict, mode, custom_mat_fields)
+                        st.session_state['mat_data'] = mat_data
+                        #print(mat_data)
                     else:
-                        custom_mat_fields = {}
-                    mat_data = au.gather_matData_app(mat_files_dict, mode, custom_mat_fields)
-                    st.session_state['mat_data'] = mat_data
-                    #print(mat_data)
-                else:
+                        st.session_state['mat_data'] = None
+                except Exception as e:
+                    st.error(f'Error reading .mat archive: {au.describe_read_error(e)}')
                     st.session_state['mat_data'] = None
             else:
                 st.session_state['mat_data'] = None
@@ -778,14 +817,19 @@ def render_lib_precomp():
             if rti_box:
                 rti_archive = st.file_uploader('RTI sheets (.csv, in .zip)', type=['zip'])
                 if rti_archive is not None:
-                    archive_type = filetype.guess(rti_archive.getvalue()).extension
-                    rti_files_dict = au.read_archive_RTI(rti_archive, archive_type)
-                    rti_files_dict = {k: v for k, v in rti_files_dict.items() if (k.endswith('.csv') and f'{mode}/' in k)}
-                    st.info(f'{len(rti_files_dict)} RTI sheets ({mode}) recognized')
-                    if len(rti_files_dict) > 0:
-                        # process.
-                        rti_data = au.gather_RTIData_app(rti_files_dict)
-                        st.session_state['rti_data'] = rti_data
+                    try:
+                        archive_type = filetype.guess(rti_archive.getvalue()).extension
+                        rti_files_dict = au.read_archive_RTI(rti_archive, archive_type)
+                        rti_files_dict = {k: v for k, v in rti_files_dict.items() if (k.endswith('.csv') and f'{mode}/' in k)}
+                        st.info(f'{len(rti_files_dict)} RTI sheets ({mode}) recognized')
+                        if len(rti_files_dict) > 0:
+                            # process --- gather_RTIData_app already skips individual
+                            # unreadable sheets with a warning rather than aborting
+                            rti_data = au.gather_RTIData_app(rti_files_dict)
+                            st.session_state['rti_data'] = rti_data
+                    except Exception as e:
+                        st.error(f'Error reading RTI archive: {au.describe_read_error(e)}')
+                        st.session_state['rti_data'] = None
                 else:
                     st.session_state['rti_data'] = None
             else:
@@ -796,8 +840,12 @@ def render_lib_precomp():
             if cf_box:
                 cf_sheet = st.file_uploader('ClassyFire sheet (.csv)', type=['csv'])
                 if cf_sheet is not None:
-                    cf_data = gu.sheet_to_dict(cf_sheet, 'InChIKey')
-                    st.session_state['cf_data'] = cf_data
+                    try:
+                        cf_data = gu.sheet_to_dict(cf_sheet, 'InChIKey')
+                        st.session_state['cf_data'] = cf_data
+                    except Exception as e:
+                        st.error(f'Error reading ClassyFire sheet: {au.describe_read_error(e)}')
+                        st.session_state['cf_data'] = None
                 else:
                     st.session_state['cf_data'] = None
             else:
@@ -840,6 +888,16 @@ def render_lib_precomp():
                 def progress_callback(current, total, compound):
                     progress_bar.progress(current / total)
                     status_text.text(f'Annotating MS2 {current}/{total} : {compound}')
+
+                # collect user-relevant events (missing metadata, adduct
+                # mismatches, etc.) raised via logging during the run to
+                # display as an event log below --- reset on every run
+                st.session_state['precomp_log'] = []
+                log_handler = ListLogHandler(st.session_state['precomp_log'])
+                log_handler.setLevel(logging.INFO)
+                precomp_logger = logging.getLogger('librarian.precomp')
+                precomp_logger.addHandler(log_handler)
+                precomp_logger.setLevel(logging.INFO)
                 try:
                     precomp_dict = au.preCompile_app(
                         mode=st.session_state['mode'],
@@ -852,7 +910,7 @@ def render_lib_precomp():
                         cf_data=st.session_state.get('cf_data'),
                         # send annotation settings as a tuple
                         annotate_fragments=(
-                            st.session_state['annot'], 
+                            st.session_state['annot'],
                             st.session_state['only_keep_annot'],
                             st.session_state['annot_ppm']),
                         # also validation params
@@ -862,18 +920,29 @@ def render_lib_precomp():
                         progress_callback=progress_callback
                     )
                     output_buffer = io.StringIO()
-                    # integer-indexed --- library_id (compound name) isn't
-                    # guaranteed unique, so dict_to_sheet (name-keyed) would
+                    # integer-indexed --- library_id (compound name) isnt
+                    # guaranteed unique, dict_to_sheet (name-keyed) would
                     # silently collapse duplicate entries here
                     gu.idx_dict_to_sheet(precomp_dict, fmat='.csv', buffer=output_buffer)
                     output_buffer.seek(0)
                     st.session_state['output'] = output_buffer
                     st.session_state['precomp_ready'] = True
+                except UnicodeDecodeError as e:
+                    # every other input is validated at upload time --- decode
+                    # error here can only come from the metadata tsv
+                    st.session_state['output'] = None
+                    st.session_state['precomp_ready'] = False
+                    st.error(f'Error reading experimental metadata .tsv: {au.describe_read_error(e)}')
                 except Exception as e:
                     st.session_state['output'] = None
                     st.session_state['precomp_ready'] = False
                     st.error(f"Error during pre-assembly: {e}")
-    
+                finally:
+                    precomp_logger.removeHandler(log_handler)
+
+        # show the event log, if any, regardless of rerun
+        render_event_log(st.session_state.get('precomp_log'), label='Pre-assembly event log')
+
         # show download and success if ready, regardless of rerun
         if st.session_state.get('precomp_ready', False) and st.session_state['output']:
             st.success('Pre-assembly complete!')
