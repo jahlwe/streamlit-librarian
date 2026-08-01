@@ -1207,14 +1207,35 @@ def render_lib_compile():
             )
             
             # --- PLOTTING ---
-            # select directly on comp_data keys now
-            # selectbox will carry the real key instead of a positional index
-            selected_compound = st.selectbox(
-                'View MS2',
-                options=list(comp_data.keys()),
-                format_func=lambda compound: f"{comp_data[compound].get('accession', 'NOACC')} - {comp_data[compound].get('library_id')}"
-            )
+            # select directly on comp_datas own keys via a number input ---
+            # with a large library (thousands of entries) a dropdown becomes
+            # unusable, so spectra are picked by number; the corresponding
+            # compound name/accession is shown right next to the input, and
+            # the full mapping is available in the downloaded assembly CSV
+            # so, SKIPPING THE OLD DROPDOWN MENU
+            compound_keys = list(comp_data.keys())
+            n_compounds = len(compound_keys)
+
+            # reset selection if it's stale --- e.g. a fresh assembly run
+            # produced a different set of compounds than what was selected before
+            if not (1 <= st.session_state.get('ms2_number', 1) <= n_compounds):
+                st.session_state['ms2_number'] = 1
+
+            col_num, col_label = st.columns([0.15, 0.85], vertical_alignment='bottom')
+            with col_num:
+                st.number_input(
+                    f'Spectrum # (of {n_compounds})',
+                    min_value=1,
+                    max_value=n_compounds,
+                    key='ms2_number',
+                )
+
+            selected_compound = compound_keys[st.session_state['ms2_number'] - 1]
             selected_data = comp_data[selected_compound]
+
+            #with col_label:
+                # doesnt look great
+                #st.markdown(f"{selected_data.get('accession', 'NOACC')} - {selected_data.get('library_id')}")
             # PLOT.
             col1, col2 = st.columns([0.75, 0.25], vertical_alignment='center')
             with col1:

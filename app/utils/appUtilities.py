@@ -1181,6 +1181,11 @@ def plot_MS2(data, ms2_display, precursor_mz, title='placeholder'):
         showlegend=False,
         template='simple_white'
     )
+    # keep the default autorange (zooms to the peaks present in this
+    # spectrum) but hard-clamp how far zoom/pan can go: intensities are
+    # on MassBank's 0-999 relative scale, and m/z can't go negative
+    fig.update_xaxes(minallowed=0)
+    fig.update_yaxes(minallowed=0, maxallowed=999)
     return fig
 
 # ---- UTILITY STUFF ----
