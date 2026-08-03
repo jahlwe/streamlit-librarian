@@ -1620,11 +1620,11 @@ def render_utilities():
             key='strip_chimeric_widget',
             on_change=_sync_strip_chimeric,
             help=(
-                "MZmine may append this text to exported"
-                "compound names when it detects co-isolations. "
+                "MZmine may append this text to names of exported "
+                "compounds when it detects co-isolations. "
                 "This breaks metadata linkage, and further should not be "
                 "part of the chemical name when uploaded to MassBank. "
-                "Check this box to remove the string from names and append this "
+                "Check this box to remove the string from names and include this "
                 "information as COMMENT: Chimeric precursor selection "
                 "in the output .mat files, which allows the information "
                 "to be carried forward to .txt files downstream."
