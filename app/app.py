@@ -1620,7 +1620,7 @@ def render_utilities():
             key='strip_chimeric_widget',
             on_change=_sync_strip_chimeric,
             help=(
-                ".mgf exports (e.g. from MZmine) may append this text to "
+                "MZmine may append this text to exported"
                 "compound names when it detects co-isolations. "
                 "This breaks metadata linkage, and further should not be "
                 "part of the chemical name when uploaded to MassBank. "
