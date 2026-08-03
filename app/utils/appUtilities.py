@@ -1255,14 +1255,35 @@ MGF_MAT_FIELDS = { # field correspondence; 'MGF field': 'MAT field'
     # we deal with the name separately
 }
 
-def parse_mgf_app(mgf_input, custom_mgf_fields={}):
+# some .mgf exports (e.g. mzMine) append this to NAME when several precursor
+# ions fell within the isolation window --- good info but breaks
+# linkage to metadata via library_id if left in the name
+CHIMERIC_TAG_PATTERN = re.compile(r'\s*\(chimeric precursor selection\)\s*$', re.IGNORECASE)
+
+def strip_chimeric_tag(name):
+    """
+    Strips '(Chimeric precursor selection)' annotation from a compound name.
+    MZmine exports can have this.
+
+    Returns:
+        (clean_name, was_present) (tuple): name with tag removed and 
+        whether it was actually present
+    """
+
+    stripped = CHIMERIC_TAG_PATTERN.sub('', name)
+    return stripped, stripped != name
+
+def parse_mgf_app(mgf_input, custom_mgf_fields={}, strip_chimeric=False):
     """
     Function to convert .mgf files to Librarian-adapted .mat files.
     
     Parameters & args:
         mgf_input (string): Contents of .mgf file in string format
         custom_mgf_fields (dict): Dictionary with non-standard tags to extract
-        
+        strip_chimeric (bool): If True, strips a trailing '(Chimeric precursor
+            selection)' annotation from NAME, flagging affected compounds so
+            a comment can be added to their .mat file instead (see dict2mat_zip)
+
     Returns:
         feature_dict (dict): Dictionary with compound data
     """
@@ -1314,6 +1335,10 @@ def parse_mgf_app(mgf_input, custom_mgf_fields={}):
                 field = field.strip()
                 value = value.strip()
                 if field == 'NAME':
+                    if strip_chimeric:
+                        value, was_chimeric = strip_chimeric_tag(value)
+                        if was_chimeric:
+                            feature_data['chimeric_precursor'] = True
                     feature_data['library_id'] = value
                 if field in MGF_MAT_FIELDS.keys():                            
                     feature_data[field] = value
@@ -1372,7 +1397,14 @@ def dict2mat_zip(feature_dict, custom_mgf_fields={}):
             # .mat file content as a string
             lines = []
             lines.append(f'NAME: {library_id}')
-            
+            # carry forward the fact that a chimeric-precursor tag was
+            # stripped from the name, so the info isnt just lost --- this
+            # can be pulled back out at pre-assembly via a custom mat field
+            # (map 'COMMENT:' to e.g. comment_1) if it should end up in the
+            # final MassBank record
+            if data.get('chimeric_precursor'):
+                lines.append('COMMENT: Co-isolation detected by processing software ("Chimeric precursor selection")')
+
             for mgf_key in basic_mgf_fields.keys():
                 if mgf_key in data:
                     if mgf_key == 'Num peaks':

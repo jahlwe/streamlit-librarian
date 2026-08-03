@@ -1373,7 +1373,7 @@ def render_utilities():
         st.markdown(
             """
             **.mgf to .mat file converter**  
-            Upload an .mgf file with exported feature data (e.g., from mzMine)
+            Upload an .mgf file with exported feature data (e.g., from MZmine)
             to generate single, Librarian-compatible .mat-format files
             """
         )
@@ -1409,7 +1409,10 @@ def render_utilities():
                     #        if field not in field_mapping:
                     #            field_mapping.append(field)
                     
-                    feature_dict = au.parse_mgf_app(mgf_content, custom_mgf_fields)
+                    feature_dict = au.parse_mgf_app(
+                        mgf_content, custom_mgf_fields,
+                        strip_chimeric=st.session_state.get('strip_chimeric', False)
+                    )
                     print(feature_dict)
                     st.session_state['zip_bytes'] = au.dict2mat_zip(feature_dict, custom_mgf_fields)
                 except Exception as e:
@@ -1605,7 +1608,29 @@ def render_utilities():
             """,
             unsafe_allow_html=True
         )
-            
+
+        st.session_state.setdefault('strip_chimeric', False)
+
+        def _sync_strip_chimeric():
+            st.session_state['strip_chimeric'] = st.session_state['strip_chimeric_widget']
+
+        st.checkbox(
+            'Strip "(Chimeric precursor selection)" from compound names',
+            value=st.session_state['strip_chimeric'],
+            key='strip_chimeric_widget',
+            on_change=_sync_strip_chimeric,
+            help=(
+                ".mgf exports (e.g. from MZmine) may append this text to "
+                "compound names when it detects co-isolations. "
+                "This breaks metadata linkage, and further should not be "
+                "part of the chemical name when uploaded to MassBank. "
+                "Check this box to remove the string from names and append this "
+                "information as COMMENT: Chimeric precursor selection "
+                "in the output .mat files, which allows the information "
+                "to be carried forward to .txt files downstream."
+            )
+        )
+
         def save_mgf_fields():
             # this shit is insane
             changes = st.session_state['mgf_fields_edit_delta']
