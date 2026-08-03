@@ -1625,7 +1625,7 @@ def render_utilities():
                 "This breaks metadata linkage, and further should not be "
                 "part of the chemical name when uploaded to MassBank. "
                 "Check this box to remove the string from names and include this "
-                "information as COMMENT: Chimeric precursor selection "
+                "information as a COMMENT: line "
                 "in the output .mat files, which allows the information "
                 "to be carried forward to .txt files downstream."
             )
