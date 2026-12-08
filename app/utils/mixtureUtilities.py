@@ -14,6 +14,62 @@ from sklearn.preprocessing import StandardScaler
 import matplotlib.pyplot as plt
 from matplotlib.ticker import NullFormatter
 
+def find_unnamed_rows(sheet, key='library_id'):
+    """
+    Lists rows of an uploaded sheet that lack a compound name (library_id).
+    Needed because such rows all collapse into a single NaN key when the sheet is
+    converted to a dictionary, so they can't be counted/reported from the dictionary.
+
+    Returns:
+        list of (row number in sheet (1 = first data row), queried_as) tuples
+    """
+
+    try:
+        sheet.seek(0)
+        if sheet.name.endswith('.csv'):
+            df = gu.read_csv_robust(sheet)
+        else:
+            df = pd.read_excel(sheet)
+        sheet.seek(0)
+    except Exception:
+        return []
+    if key not in df.columns:
+        return []
+    blank = df[key].isna() | df[key].astype(str).str.strip().isin(['', 'nan', 'None'])
+    queried = df['queried_as'] if 'queried_as' in df.columns else pd.Series([None] * len(df))
+    return [(i + 1, queried.iloc[i] if pd.notna(queried.iloc[i]) else None) for i in np.flatnonzero(blank.values)]
+
+def clean_pcq_dictionary(dictionary):
+    """
+    Removes entries from a pcq-output dictionary that cannot be used for mixture
+    distribution: missing/blank compound name (library_id), or missing/non-numeric
+    monoisotopicMass (e.g., failed PubChem queries, which pcq writes as empty rows).
+
+    Parameters & args:
+        dictionary (dict): Dictionary created from a pcq output sheet
+    Returns:
+        clean (dict): Dictionary with only usable entries
+        skipped (list): (key, reason, queried_as) tuples for removed entries
+    """
+
+    clean, skipped = {}, []
+    for key, data in dictionary.items():
+        queried_as = data.get('queried_as')
+        if key is None or (isinstance(key, float) and np.isnan(key)) or str(key).strip() in ('', 'nan', 'None'):
+            skipped.append((key, 'no library_id', queried_as))
+            continue
+        mass = data.get('monoisotopicMass')
+        try:
+            mass_ok = mass is not None and not isinstance(mass, bool) and np.isfinite(float(mass))
+        except (TypeError, ValueError):
+            mass_ok = False
+        if not mass_ok:
+            skipped.append((key, 'no monoisotopicMass', queried_as))
+            continue
+        data['monoisotopicMass'] = float(mass)
+        clean[key] = data
+    return clean, skipped
+
 def generate_adducts(dictionary):
     """
     Generates theoretical adduct m/z as metadata for mixture distribution.
@@ -101,7 +157,8 @@ def calculate_xlogp(dictionary):
         if dictionary[compound]['smiles'] and str(dictionary[compound]['smiles']) != 'nan':
             current_smiles = dictionary[compound]['smiles']
             current_mol = Chem.MolFromSmiles(current_smiles)
-            dictionary[compound]['xlogp'] = Crippen.MolLogP(current_mol)
+            # unparsable SMILES -> same fallback as missing SMILES, rather than crashing
+            dictionary[compound]['xlogp'] = Crippen.MolLogP(current_mol) if current_mol is not None else 0
         else:
             dictionary[compound]['xlogp'] = 0 # Maybe inappropriate. But NAs = annoying.
     return dictionary

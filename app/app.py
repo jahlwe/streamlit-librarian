@@ -566,10 +566,27 @@ def render_mix():
     else:
         try:
             dictionary = gu.sheet_to_dict(sheet, preferred_key)
+            if not isinstance(dictionary, dict) or not dictionary:
+                raise ValueError('could not read a compound table from this file (missing library_id column, empty, or unsupported type)')
+            dictionary, skipped = mu.clean_pcq_dictionary(dictionary)
+            # nameless rows collapse into one NaN key in the dictionary --- report them from the sheet instead
+            skipped = [s for s in skipped if isinstance(s[0], str)]
+            skipped += [(f'row {row}', 'no library_id', qa) for row, qa in mu.find_unnamed_rows(sheet, preferred_key)]
+            if skipped:
+                skipped_lines = '\n'.join(
+                    f'- {key}: {reason}' + (f' (queried as {qa})' if qa else '')
+                    for key, reason, qa in skipped
+                )
+                st.warning(
+                    f'{len(skipped)} entr{"y" if len(skipped) == 1 else "ies"} skipped (incomplete pcq data; '
+                    f're-run these through pcq):\n{skipped_lines}'
+                )
+            if not dictionary:
+                raise ValueError('no usable compounds (all entries lack a name or monoisotopic mass)')
             dictionary = mu.generate_adducts(dictionary)
             dictionary = mu.expected_mz(dictionary)
             dictionary = mu.calculate_xlogp(dictionary)
-            st.info('pcq sheet loaded --- adducts & xlogp calculated')
+            st.info(f'pcq sheet loaded ({len(dictionary)} compounds) --- adducts & xlogp calculated')
             st.session_state['dictionary'] = dictionary
         except Exception as e:
             st.error(f'Error reading file: {str(e)}')

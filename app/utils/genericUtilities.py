@@ -18,6 +18,39 @@ import math
 import io
 from pathlib import Path
 
+def read_csv_robust(source):
+    """
+    pd.read_csv with a tolerant fallback for sheets that were edited outside the app
+    (e.g., rows pasted in from a sheet with more columns).
+
+    - Rows with extra trailing fields that are all empty are trimmed to the header width.
+    - Rows with extra fields that contain data (usually damaged quoting, or an unrelated
+      sheet pasted in) raise a descriptive error instead of the raw pandas tokenizer error.
+    """
+
+    try:
+        return pd.read_csv(source)
+    except pd.errors.ParserError as first_error:
+        if hasattr(source, 'seek'):
+            source.seek(0)
+        header = pd.read_csv(source, nrows=0)
+        n_cols = len(header.columns)
+        if hasattr(source, 'seek'):
+            source.seek(0)
+
+        def handle_bad_line(fields):
+            extra = fields[n_cols:]
+            if all(f is None or str(f).strip() == '' for f in extra):
+                return fields[:n_cols]
+            raise ValueError(
+                f'row beginning "{fields[0]}" has {len(fields)} fields, but the header has {n_cols}. '
+                f'Extra fields contain data --- most likely damaged quoting (stray or doubled quotation marks '
+                f'around a name/SMILES/InChI) or rows pasted in from a sheet with different columns. '
+                f'Original parser message: {first_error}'
+            )
+
+        return pd.read_csv(source, engine='python', on_bad_lines=handle_bad_line)
+
 def is_empty(val):
     """
     Helper for checking missing value variants.
@@ -121,7 +154,7 @@ def sheet_to_dict(sheet, preferred_key='library_id'):
         # need this to work with streamlit
         if hasattr(sheet, 'name'):
             if sheet.name.endswith('.csv'):
-                in_sheet = pd.read_csv(sheet)
+                in_sheet = read_csv_robust(sheet)
             elif sheet.name.endswith('.xlsx'):
                 in_sheet = pd.read_excel(sheet)
             else:
@@ -129,7 +162,7 @@ def sheet_to_dict(sheet, preferred_key='library_id'):
         # this is for supplying a standard path; CLI
         elif isinstance(sheet, str):
             if sheet.endswith('.csv'):
-                in_sheet = pd.read_csv(sheet)
+                in_sheet = read_csv_robust(sheet)
             elif sheet.endswith('.xlsx'):
                 in_sheet = pd.read_excel(sheet)
             else:
@@ -247,7 +280,7 @@ def sheet_to_idx_dict(sheet, init_columns=PCQ_INIT_COLUMNS):
         # need this to work with streamlit
         if hasattr(sheet, 'name'):
             if sheet.name.endswith('.csv'):
-                in_sheet = pd.read_csv(sheet)
+                in_sheet = read_csv_robust(sheet)
             elif sheet.name.endswith('.xlsx'):
                 in_sheet = pd.read_excel(sheet)
             else:
@@ -255,7 +288,7 @@ def sheet_to_idx_dict(sheet, init_columns=PCQ_INIT_COLUMNS):
         # this is for supplying a standard path; CLI
         elif isinstance(sheet, str):
             if sheet.endswith('.csv'):
-                in_sheet = pd.read_csv(sheet)
+                in_sheet = read_csv_robust(sheet)
             elif sheet.endswith('.xlsx'):
                 in_sheet = pd.read_excel(sheet)
             else:

@@ -473,6 +473,9 @@ def pcQueries(query_dict, query_empty_only=True, canonicalize_smiles=False,
         cas_retrieved = False # retrieval success flag for cas queries
         original_cas_q = None
         pcq_out[idx] = {field: None for field in ALL_PCQ_FIELDS} # initialize dict entry for query
+        # keep the user's compound name even if the query fails (no PubChem hit, exception),
+        # otherwise failed queries end up as nameless rows in the output sheet
+        pcq_out[idx]['library_id'] = data.get('library_id')
         name_q, smiles_q, cid_q, cas_q = data.get('name_q'), data.get('smiles_q'), data.get('cid_q'), data.get('cas_q')
         # hierarchy of input types --- prioritize cid, then name, then smiles, then cas
         query_input = cid_q if cid_q else name_q if name_q else smiles_q if smiles_q else cas_q
