@@ -1,10 +1,11 @@
 # select starting image
-FROM python:3.10.0-slim
+FROM python:3.10-slim-bookworm
 
 # Create user name and home directory variables. 
 # The variables are later used as $USER and $HOME. 
 ENV USER=username
 ENV HOME=/home/$USER
+ENV DEBIAN_FRONTEND=noninteractive
 
 # Add user to system
 RUN useradd -m -u 1000 $USER
@@ -12,12 +13,8 @@ RUN useradd -m -u 1000 $USER
 # Set working directory
 WORKDIR $HOME/app
 
-# Update system and install dependencies
-RUN apt-get update && apt-get install --no-install-recommends -y \
-    build-essential \
-    software-properties-common
-
-# More stuff we need, make RDKit drawing work?
+# Update system and install dependencies (combined into one layer so apt's
+# package index is only fetched once, and de-duplicated vs. the old two-RUN setup)
 RUN apt-get update && apt-get install --no-install-recommends -y \
     build-essential \
     software-properties-common \
